@@ -1,0 +1,433 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Respect Cup Tracker</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Subtle, classy animations and focus styles */
+    .card-pop { transition: transform .15s ease, box-shadow .15s ease; }
+    .card-pop:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(0,0,0,.12); }
+    .btn { transition: transform .08s ease, opacity .15s ease; }
+    .btn:active { transform: scale(0.98); }
+    .ring-focus:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(255,255,255,.35), 0 0 0 6px rgba(99,102,241,.45); }
+    .smooth { transition: all .25s ease; }
+  </style>
+</head>
+<body class="min-h-screen bg-gradient-to-br from-indigo-900 via-blue-900 to-emerald-900 text-white selection:bg-white/20">
+
+
+  <div class="max-w-7xl mx-auto px-6 py-8 md:py-10">
+    <!-- Header -->
+    <header class="mb-6">
+      <h1 class="text-3xl md:text-4xl font-extrabold tracking-tight">Respect Cup — Class Points</h1>
+      <p class="text-white/80 mt-2">Track badges for Indigo Room, Orange Room, and Green Room. Every badge adds points. The Role Models award is a whole-class bonus.</p>
+    </header>
+
+
+    <!-- Scoreboard Summary -->
+    <section class="mb-6">
+      <div id="scoreboard" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <!-- Cards are filled by JS -->
+      </div>
+    </section>
+
+
+    <!-- Classes Grid (landscape-friendly) -->
+    <main class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- Class Cards injected by JS to keep things perfectly in sync -->
+    </main>
+
+
+    <!-- Controls -->
+    <section class="mt-8 flex flex-wrap items-center gap-3">
+      <button id="resetAll" class="btn ring-focus bg-white/10 hover:bg-white/15 active:bg-white/20 text-white px-4 py-2 rounded-xl">
+        Reset all scores
+      </button>
+      <button id="shareState" class="btn ring-focus bg-white/10 hover:bg-white/15 active:bg-white/20 text-white px-4 py-2 rounded-xl">
+        Copy snapshot link
+      </button>
+      <span id="shareNote" class="text-white/70 text-sm"></span>
+    </section>
+  </div>
+
+
+  <script>
+    // Data setup
+    const BADGES = [
+      { id: 'activeListening', name: '👂 Active Listening', points: 2, color: 'bg-sky-400/15 text-sky-200 ring-sky-400/25' },
+      { id: 'manners',          name: '😊 Manners',          points: 1, color: 'bg-amber-400/15 text-amber-200 ring-amber-400/25' },
+      { id: 'teamwork',         name: '🤝 Teamwork',         points: 3, color: 'bg-fuchsia-400/15 text-fuchsia-200 ring-fuchsia-400/25' },
+      { id: 'caring',           name: '💖 Caring',           points: 2, color: 'bg-rose-400/15 text-rose-200 ring-rose-400/25' },
+      { id: 'welcoming',        name: '👋 Class Welcoming Entry', points: 1, color: 'bg-emerald-400/15 text-emerald-200 ring-emerald-400/25' },
+    ];
+    const ROLE_MODELS = { id: 'roleModels', name: '🏆 Role Models (Whole Class)', points: 5 };
+
+
+    const CLASSES = [
+      { id: 'indigo', label: 'Indigo Room',  hue: 'from-indigo-500/30 to-violet-500/30', ring: 'ring-indigo-400/40', accent: 'bg-indigo-400' },
+      { id: 'orange', label: 'Orange Room',  hue: 'from-orange-500/30 to-pink-500/30',  ring: 'ring-orange-400/40', accent: 'bg-orange-400' },
+      { id: 'green',  label: 'Green Room',   hue: 'from-emerald-500/30 to-teal-500/30', ring: 'ring-emerald-400/40', accent: 'bg-emerald-400' },
+    ];
+
+
+    // Local storage helpers
+    const STORAGE_KEY = 'respectCup.state.v1';
+    const loadState = () => {
+      // Support snapshot links via URL param
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('snapshot')) {
+        try {
+          const decoded = JSON.parse(decodeURIComponent(atob(params.get('snapshot'))));
+          if (decoded && decoded.classes) return decoded;
+        } catch (e) {}
+      }
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      try { return JSON.parse(raw); } catch { return null; }
+    };
+    const saveState = (state) => localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+
+    // Build default state
+    const defaultClassData = () => {
+      const badgeCounts = {};
+      BADGES.forEach(b => badgeCounts[b.id] = 0);
+      return { badges: badgeCounts, roleModelsCount: 0 };
+    };
+    const defaultState = () => {
+      const classes = {};
+      CLASSES.forEach(c => classes[c.id] = defaultClassData());
+      return { classes };
+    };
+
+
+    // State
+    let state = loadState() || defaultState();
+
+
+    // Utility: Compute totals
+    const classTotal = (classId) => {
+      const c = state.classes[classId];
+      let total = 0;
+      BADGES.forEach(b => { total += c.badges[b.id] * b.points; });
+      total += c.roleModelsCount * ROLE_MODELS.points;
+      return total;
+    };
+
+
+    // DOM references
+    const appMain = document.querySelector('main');
+    const appScoreboard = document.getElementById('scoreboard');
+    const shareNote = document.getElementById('shareNote');
+
+
+    // Render Scoreboard summary (top)
+    function renderScoreboard() {
+      // Determine leader(s)
+      const totals = CLASSES.map(c => ({ id: c.id, total: classTotal(c.id) }));
+      const max = Math.max(...totals.map(t => t.total), 0);
+
+
+      appScoreboard.innerHTML = '';
+      CLASSES.forEach(c => {
+        const total = classTotal(c.id);
+        const isLeader = total === max && total > 0;
+
+
+        const wrap = document.createElement('div');
+        wrap.className = `card-pop rounded-2xl ring-1 ${c.ring} bg-gradient-to-br ${c.hue} p-4`;
+
+
+        const barOuter = document.createElement('div');
+        barOuter.className = 'mt-3 h-2 rounded-full bg-white/10 overflow-hidden';
+
+
+        const barInner = document.createElement('div');
+        barInner.className = `h-2 rounded-full ${c.accent} smooth`;
+        // Relative progress based on max (avoid divide by zero)
+        const width = max > 0 ? Math.round((total / max) * 100) : 0;
+        barInner.style.width = width + '%';
+
+
+        const row = document.createElement('div');
+        row.className = 'flex items-baseline justify-between gap-3';
+
+
+        const title = document.createElement('h3');
+        title.className = 'text-lg font-semibold';
+        title.textContent = c.label;
+
+
+        const score = document.createElement('div');
+        score.className = `text-2xl font-extrabold ${isLeader ? 'text-white' : 'text-white/90'}`;
+        score.textContent = total + ' pts';
+
+
+        row.appendChild(title);
+        row.appendChild(score);
+        barOuter.appendChild(barInner);
+
+
+        const badge = document.createElement('div');
+        badge.className = `mt-2 inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs ${isLeader ? 'bg-white/20 text-white' : 'bg-white/10 text-white/80'}`;
+        badge.textContent = isLeader ? 'Leading' : 'In the race';
+
+
+        wrap.appendChild(row);
+        wrap.appendChild(barOuter);
+        wrap.appendChild(badge);
+        appScoreboard.appendChild(wrap);
+      });
+    }
+
+
+    // Render Class cards (main)
+    function renderClasses() {
+      appMain.innerHTML = '';
+
+
+      CLASSES.forEach(c => {
+        const card = document.createElement('section');
+        card.className = `card-pop rounded-3xl ring-1 ${c.ring} bg-gradient-to-br ${c.hue} p-5 flex flex-col`;
+
+
+        // Header row
+        const head = document.createElement('div');
+        head.className = 'flex items-center justify-between gap-3 pb-4 border-b border-white/10';
+        const title = document.createElement('h2');
+        title.className = 'text-2xl font-bold';
+        title.textContent = c.label;
+
+
+        const totalEl = document.createElement('span');
+        totalEl.id = `total-${c.id}`;
+        totalEl.className = 'text-xl font-extrabold bg-white/10 rounded-xl px-3 py-1';
+        totalEl.textContent = classTotal(c.id) + ' pts';
+
+
+        head.appendChild(title);
+        head.appendChild(totalEl);
+
+
+        // Badges list
+        const list = document.createElement('div');
+        list.className = 'mt-4 space-y-3';
+        BADGES.forEach(b => {
+          const row = document.createElement('div');
+          row.className = 'rounded-2xl bg-white/5 ring-1 ring-white/10 p-3 md:p-4';
+
+
+          // Top line: name + points chip and counter controls aligned cleanly
+          const top = document.createElement('div');
+          top.className = 'flex flex-wrap items-center justify-between gap-3';
+
+
+          // Left: name + points chip
+          const left = document.createElement('div');
+          left.className = 'flex items-center gap-2';
+          const name = document.createElement('span');
+          name.className = 'font-semibold';
+          name.textContent = b.name;
+
+
+          const chip = document.createElement('span');
+          chip.className = `text-xs md:text-sm px-2.5 py-1 rounded-full ring-1 ${b.color}`;
+          chip.textContent = `${b.points} pts`;
+
+
+          left.appendChild(name);
+          left.appendChild(chip);
+
+
+          // Right: counter controls, neatly spaced so nothing overlaps
+          const right = document.createElement('div');
+          right.className = 'flex items-center gap-2';
+
+
+          const minus = document.createElement('button');
+          minus.className = 'btn ring-focus w-9 h-9 rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20';
+          minus.setAttribute('aria-label', `Remove ${b.name} for ${c.label}`);
+          minus.textContent = '−';
+
+
+          const count = document.createElement('div');
+          count.id = `count-${c.id}-${b.id}`;
+          count.className = 'min-w-[3.25rem] text-center font-bold bg-white/5 rounded-xl px-3 py-1.5';
+          count.textContent = `x${state.classes[c.id].badges[b.id]}`;
+
+
+          const plus = document.createElement('button');
+          plus.className = 'btn ring-focus w-9 h-9 rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20';
+          plus.setAttribute('aria-label', `Add ${b.name} for ${c.label}`);
+          plus.textContent = '+';
+
+
+          right.appendChild(minus);
+          right.appendChild(count);
+          right.appendChild(plus);
+
+
+          top.appendChild(left);
+          top.appendChild(right);
+          row.appendChild(top);
+
+
+          // Wire up interactions
+          plus.addEventListener('click', () => {
+            state.classes[c.id].badges[b.id] += 1;
+            updateClassUI(c.id);
+            saveState(state);
+          });
+          minus.addEventListener('click', () => {
+            const current = state.classes[c.id].badges[b.id];
+            state.classes[c.id].badges[b.id] = Math.max(0, current - 1);
+            updateClassUI(c.id);
+            saveState(state);
+          });
+
+
+          list.appendChild(row);
+        });
+
+
+        // Role Models Award (whole class)
+        const roleWrap = document.createElement('div');
+        roleWrap.className = 'mt-4 rounded-2xl bg-white/5 ring-1 ring-white/10 p-4';
+
+
+        const roleTop = document.createElement('div');
+        roleTop.className = 'flex flex-wrap items-center justify-between gap-3';
+
+
+        const roleLeft = document.createElement('div');
+        roleLeft.className = 'flex items-center gap-2';
+        const roleName = document.createElement('span');
+        roleName.className = 'font-semibold';
+        roleName.textContent = ROLE_MODELS.name;
+
+
+        const roleChip = document.createElement('span');
+        roleChip.className = 'text-xs md:text-sm px-2.5 py-1 rounded-full ring-1 bg-violet-400/15 text-violet-200 ring-violet-400/25';
+        roleChip.textContent = `${ROLE_MODELS.points} pts`;
+
+
+        roleLeft.appendChild(roleName);
+        roleLeft.appendChild(roleChip);
+
+
+        const roleRight = document.createElement('div');
+        roleRight.className = 'flex items-center gap-2';
+
+
+        const rmMinus = document.createElement('button');
+        rmMinus.className = 'btn ring-focus w-9 h-9 rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20';
+        rmMinus.textContent = '−';
+        rmMinus.setAttribute('aria-label', `Remove Role Models award for ${c.label}`);
+
+
+        const rmCount = document.createElement('div');
+        rmCount.id = `count-${c.id}-${ROLE_MODELS.id}`;
+        rmCount.className = 'min-w-[3.25rem] text-center font-bold bg-white/5 rounded-xl px-3 py-1.5';
+        rmCount.textContent = `x${state.classes[c.id].roleModelsCount}`;
+
+
+        const rmPlus = document.createElement('button');
+        rmPlus.className = 'btn ring-focus rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20 text-white px-3 py-2';
+        rmPlus.textContent = 'Award +5 (Whole Class)';
+        rmPlus.setAttribute('aria-label', `Add Role Models award for ${c.label}`);
+
+
+        roleRight.appendChild(rmMinus);
+        roleRight.appendChild(rmCount);
+        roleRight.appendChild(rmPlus);
+
+
+        roleTop.appendChild(roleLeft);
+        roleTop.appendChild(roleRight);
+        roleWrap.appendChild(roleTop);
+
+
+        // Wire up Role Models interactions
+        rmPlus.addEventListener('click', () => {
+          // Clear, friendly confirm so it feels special
+          const ok = confirm(`Confirm: Give the Role Models award to ${c.label}? (+5 points for the whole class)`);
+          if (!ok) return;
+          state.classes[c.id].roleModelsCount += 1;
+          updateClassUI(c.id);
+          saveState(state);
+        });
+        rmMinus.addEventListener('click', () => {
+          state.classes[c.id].roleModelsCount = Math.max(0, state.classes[c.id].roleModelsCount - 1);
+          updateClassUI(c.id);
+          saveState(state);
+        });
+
+
+        card.appendChild(head);
+        card.appendChild(list);
+        card.appendChild(roleWrap);
+
+
+        appMain.appendChild(card);
+      });
+    }
+
+
+    // Selective UI updates so things never flash
+    function updateClassUI(classId) {
+      // Update badge counts and totals just for this class
+      const c = CLASSES.find(x => x.id === classId);
+      if (!c) return;
+      BADGES.forEach(b => {
+        const countEl = document.getElementById(`count-${c.id}-${b.id}`);
+        if (countEl) countEl.textContent = `x${state.classes[c.id].badges[b.id]}`;
+      });
+      const rmEl = document.getElementById(`count-${c.id}-${ROLE_MODELS.id}`);
+      if (rmEl) rmEl.textContent = `x${state.classes[c.id].roleModelsCount}`;
+
+
+      const totalEl = document.getElementById(`total-${c.id}`);
+      if (totalEl) totalEl.textContent = `${classTotal(c.id)} pts`;
+
+
+      // Refresh scoreboard bars and leader chips
+      renderScoreboard();
+    }
+
+
+    // Top-level controls
+    document.getElementById('resetAll').addEventListener('click', () => {
+      if (!confirm('Reset all scores for all classes?')) return;
+      state = defaultState();
+      saveState(state);
+      renderClasses();
+      renderScoreboard();
+    });
+
+
+    document.getElementById('shareState').addEventListener('click', async () => {
+      const snapshot = btoa(encodeURIComponent(JSON.stringify(state)));
+      const url = new URL(window.location.href);
+      url.searchParams.set('snapshot', snapshot);
+
+
+      try {
+        await navigator.clipboard.writeText(url.toString());
+        shareNote.textContent = 'Snapshot link copied! Share this to load the current scores.';
+        setTimeout(() => shareNote.textContent = '', 3500);
+      } catch {
+        shareNote.textContent = 'Copy failed. You can still share the URL in your address bar.';
+        setTimeout(() => shareNote.textContent = '', 3500);
+      }
+    });
+
+
+    // Initial render
+    renderClasses();
+    renderScoreboard();
+  </script>
+<script>(function(){function c(){var b=a.contentDocument||a.contentWindow.document;if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'980badef556256e1',t:'MTc1ODE0NDM2MS4wMDAwMDA='};var a=document.createElement('script');a.nonce='';a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</html>
